@@ -50,7 +50,7 @@ public class MainActivity extends ComponentActivity {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private static final String[] FILTERS = {"Asli", "Vivid", "Vivid Hangat", "Vivid Dingin",
-            "Dramatis", "Dramatis Hangat", "Dramatis Dingin", "Mono", "Silvertone", "Noir"};
+            "Dramatis", "Dramatis Hangat", "Dramatis Dingin", "Mono", "Silvertone", "Noir", "Dingin"};
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final TextView[] filterTabs = new TextView[FILTERS.length];
     private HorizontalScrollView filterBar;
@@ -235,7 +235,8 @@ public class MainActivity extends ComponentActivity {
         for (int i = 0; i < FILTERS.length; i++) {
             final int index = i;
             filterTabs[i] = label(FILTERS[i], v -> setFilter(index));
-            filters.addView(filterTabs[i]);
+            // "Dingin" ditaruh tepat setelah "Asli" supaya mudah dipilih
+            filters.addView(filterTabs[i], i == FILTERS.length - 1 ? 1 : -1);
         }
         filterTabs[0].setTextColor(YELLOW);
         filterBar.addView(filters);
@@ -503,6 +504,14 @@ public class MainActivity extends ComponentActivity {
         } else if (index == 9) {                   // Noir
             m.setSaturation(0f);
             m.postConcat(contrast(1.45f, -18));
+        }
+        if (index == 10) {                         // Dingin: bayangan biru, kontras tegas
+            m.setSaturation(1.1f);
+            m.postConcat(new ColorMatrix(new float[]{
+                    1.08f, 0, 0, 0, -12,
+                    0, 1.07f, 0, 0, -9,
+                    0, 0, 0.96f, 0, 22,
+                    0, 0, 0, 1, 0}));
         }
         if (index == 2 || index == 5) m.postConcat(tint(1.09f, 1.01f, 0.89f));
         if (index == 3 || index == 6) m.postConcat(tint(0.90f, 1.0f, 1.11f));
