@@ -49,7 +49,8 @@ public class MainActivity extends ComponentActivity {
     private static final int YELLOW = Color.rgb(255, 204, 0);
     private final Handler handler = new Handler(Looper.getMainLooper());
 
-    private static final String[] FILTERS = {"Asli", "Cerah", "Hangat", "Sejuk", "Mono", "Noir", "Sepia"};
+    private static final String[] FILTERS = {"Asli", "Vivid", "Vivid Hangat", "Vivid Dingin",
+            "Dramatis", "Dramatis Hangat", "Dramatis Dingin", "Mono", "Silvertone", "Noir"};
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final TextView[] filterTabs = new TextView[FILTERS.length];
     private HorizontalScrollView filterBar;
@@ -66,6 +67,9 @@ public class MainActivity extends ComponentActivity {
     private ImageCapture imageCapture;
     private VideoCapture<Recorder> videoCapture;
     private Recording recording;
+    private Recording liveClip;
+    private boolean live = false;
+    private TextView liveBtn;
     private Uri lastUri;
 
     private boolean videoMode = false, front = false, wide = false, counting = false;
@@ -151,7 +155,23 @@ public class MainActivity extends ComponentActivity {
         top.addView(timerBtn);
         top.addView(ratioBtn);
         top.addView(gridBtn);
-        root.addView(top);
+        liveBtn = label("Live: Mati", v -> {
+            if (busy()) return;
+            if (videoMode) {
+                toast("Live hanya untuk mode Foto");
+                return;
+            }
+            setLive(!live);
+            bind();
+        });
+        top.addView(liveBtn);
+        for (int i = 0; i < top.getChildCount(); i++) {
+            TextView t = (TextView) top.getChildAt(i);
+            t.setTextSize(12);
+            t.setPadding(0, dp(12), 0, dp(12));
+            t.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        root.addView(top, new LinearLayout.LayoutParams(-1, -2));
 
         FrameLayout stage = new FrameLayout(this);
         preview = new PreviewView(this);
@@ -266,7 +286,7 @@ public class MainActivity extends ComponentActivity {
     }
 
     private boolean busy() {
-        return recording != null || counting;
+        return recording != null || liveClip != null || counting;
     }
 
     private void setMode(boolean video) {
@@ -289,6 +309,12 @@ public class MainActivity extends ComponentActivity {
         if (imageCapture != null) imageCapture.setFlashMode(flash);
         if (recording != null && camera != null)
             camera.getCameraControl().enableTorch(flash == ImageCapture.FLASH_MODE_ON);
+    }
+
+    private void setLive(boolean on) {
+        live = on;
+        liveBtn.setText(on ? "Live: Nyala" : "Live: Mati");
+        liveBtn.setTextColor(on ? YELLOW : Color.WHITE);
     }
 
     private void setZoom(float ratio) {
@@ -339,12 +365,27 @@ public class MainActivity extends ComponentActivity {
                 videoCapture = null;
                 imageCapture = new ImageCapture.Builder()
                         .setResolutionSelector(size)
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                        .setCaptureMode(live ? ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                                : ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                         .setFlashMode(flash)
                         .build();
-                camera = provider.bindToLifecycle(this, selector, p, imageCapture);
+                if (live) {
+                    videoCapture = VideoCapture.withOutput(new Recorder.Builder()
+                            .setQualitySelector(QualitySelector.from(Quality.HD,
+                                    FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
+                            .build());
+                    camera = provider.bindToLifecycle(this, selector, p, imageCapture, videoCapture);
+                } else {
+                    camera = provider.bindToLifecycle(this, selector, p, imageCapture);
+                }
             }
         } catch (Exception e) {
+            if (live && !videoMode) {
+                setLive(false);
+                toast("Live tidak didukung di kamera ini");
+                bind();
+                return;
+            }
             toast("Mode ini tidak didukung: " + e.getMessage());
             return;
         }
@@ -358,7 +399,7 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void onShutter() {
-        if (camera == null || counting) return;
+        if (camera == null || counting || liveClip != null) return;
         if (recording != null) {
             recording.stop();
             return;
@@ -391,7 +432,31 @@ public class MainActivity extends ComponentActivity {
 
     private void capture() {
         if (videoMode) record();
+        else if (live) takeLivePhoto();
         else takePhoto();
+    }
+
+    // Live: klip 3 detik, foto diambil di tengahnya (1,5 detik setelah tombol ditekan)
+    private void takeLivePhoto() {
+        if (videoCapture == null) return;
+        MediaStoreOutputOptions options = new MediaStoreOutputOptions.Builder(
+                getContentResolver(), MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+                .setContentValues(values("video/mp4", "DCIM/KameraKu"))
+                .build();
+        PendingRecording pending = videoCapture.getOutput().prepareRecording(this, options);
+        if (has(Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled();
+        status.setText("LIVE");
+        liveClip = pending.start(ContextCompat.getMainExecutor(this), event -> {
+            if (event instanceof VideoRecordEvent.Finalize) {
+                liveClip = null;
+                status.setText("");
+                if (((VideoRecordEvent.Finalize) event).hasError()) toast("Klip Live gagal");
+            }
+        });
+        handler.postDelayed(this::takePhoto, 1500);
+        handler.postDelayed(() -> {
+            if (liveClip != null) liveClip.stop();
+        }, 3000);
     }
 
     private void takePhoto() {
@@ -424,37 +489,41 @@ public class MainActivity extends ComponentActivity {
 
     private static Paint filterPaint(int index) {
         ColorMatrix m = new ColorMatrix();
-        switch (index) {
-            case 1: // Cerah
-                m.setSaturation(1.4f);
-                break;
-            case 2: // Hangat
-                m.setScale(1.12f, 1.02f, 0.86f, 1f);
-                break;
-            case 3: // Sejuk
-                m.setScale(0.88f, 1f, 1.14f, 1f);
-                break;
-            case 4: // Mono
-                m.setSaturation(0f);
-                break;
-            case 5: // Noir: hitam putih dengan kontras tinggi
-                m.setSaturation(0f);
-                m.postConcat(new ColorMatrix(new float[]{
-                        1.4f, 0, 0, 0, -50,
-                        0, 1.4f, 0, 0, -50,
-                        0, 0, 1.4f, 0, -50,
-                        0, 0, 0, 1, 0}));
-                break;
-            case 6: // Sepia
-                m.setSaturation(0f);
-                ColorMatrix tone = new ColorMatrix();
-                tone.setScale(1.15f, 1f, 0.78f, 1f);
-                m.postConcat(tone);
-                break;
+        if (index >= 1 && index <= 3) {            // Vivid
+            m.setSaturation(1.35f);
+            m.postConcat(contrast(1.1f, 0));
+        } else if (index >= 4 && index <= 6) {     // Dramatis
+            m.setSaturation(0.8f);
+            m.postConcat(contrast(1.3f, -6));
+        } else if (index == 7) {                   // Mono
+            m.setSaturation(0f);
+        } else if (index == 8) {                   // Silvertone
+            m.setSaturation(0f);
+            m.postConcat(contrast(1.15f, 14));
+        } else if (index == 9) {                   // Noir
+            m.setSaturation(0f);
+            m.postConcat(contrast(1.45f, -18));
         }
+        if (index == 2 || index == 5) m.postConcat(tint(1.09f, 1.01f, 0.89f));
+        if (index == 3 || index == 6) m.postConcat(tint(0.90f, 1.0f, 1.11f));
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         paint.setColorFilter(new ColorMatrixColorFilter(m));
         return paint;
+    }
+
+    private static ColorMatrix contrast(float c, float light) {
+        float t = 128 * (1 - c) + light;
+        return new ColorMatrix(new float[]{
+                c, 0, 0, 0, t,
+                0, c, 0, 0, t,
+                0, 0, c, 0, t,
+                0, 0, 0, 1, 0});
+    }
+
+    private static ColorMatrix tint(float r, float g, float b) {
+        ColorMatrix m = new ColorMatrix();
+        m.setScale(r, g, b, 1f);
+        return m;
     }
 
     private void applyPreviewFilter() {
@@ -580,5 +649,6 @@ public class MainActivity extends ComponentActivity {
         counting = false;
         status.setText("");
         if (recording != null) recording.stop();
+        if (liveClip != null) liveClip.stop();
     }
 }
