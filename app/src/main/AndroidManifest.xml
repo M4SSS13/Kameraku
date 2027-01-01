@@ -2,7 +2,7 @@
     <uses-feature android:name="android.hardware.camera.any" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <application android:label="KameraKu" android:icon="@android:drawable/ic_menu_camera"
+    <application android:largeHeap="true" android:label="KameraKu" android:icon="@android:drawable/ic_menu_camera"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
             <intent-filter>

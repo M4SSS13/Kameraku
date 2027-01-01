@@ -4,7 +4,12 @@ import android.Manifest;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Matrix;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
@@ -19,6 +24,7 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -34,9 +40,20 @@ import androidx.camera.video.*;
 import androidx.camera.view.PreviewView;
 import androidx.core.content.ContextCompat;
 
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 public class MainActivity extends ComponentActivity {
     private static final int YELLOW = Color.rgb(255, 204, 0);
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private static final String[] FILTERS = {"Asli", "Cerah", "Hangat", "Sejuk", "Mono", "Noir", "Sepia"};
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final TextView[] filterTabs = new TextView[FILTERS.length];
+    private HorizontalScrollView filterBar;
+    private int filter = 0;
 
     private PreviewView preview;
     private View grid, shutter;
@@ -138,6 +155,7 @@ public class MainActivity extends ComponentActivity {
 
         FrameLayout stage = new FrameLayout(this);
         preview = new PreviewView(this);
+        preview.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
         preview.setScaleType(PreviewView.ScaleType.FIT_CENTER);
         stage.addView(preview);
 
@@ -192,6 +210,17 @@ public class MainActivity extends ComponentActivity {
         });
         root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1f));
 
+        filterBar = new HorizontalScrollView(this);
+        LinearLayout filters = row();
+        for (int i = 0; i < FILTERS.length; i++) {
+            final int index = i;
+            filterTabs[i] = label(FILTERS[i], v -> setFilter(index));
+            filters.addView(filterTabs[i]);
+        }
+        filterTabs[0].setTextColor(YELLOW);
+        filterBar.addView(filters);
+        root.addView(filterBar, new LinearLayout.LayoutParams(-1, -2));
+
         exposure = new SeekBar(this);
         exposure.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int value, boolean user) {
@@ -243,9 +272,11 @@ public class MainActivity extends ComponentActivity {
     private void setMode(boolean video) {
         if (busy() || video == videoMode) return;
         videoMode = video;
+        filterBar.setVisibility(video ? View.INVISIBLE : View.VISIBLE);
         videoTab.setTextColor(video ? YELLOW : Color.WHITE);
         photoTab.setTextColor(video ? Color.WHITE : YELLOW);
         shutter.setBackground(circle(video ? Color.RED : Color.WHITE, Color.GRAY));
+        applyPreviewFilter();
         bind();
     }
 
@@ -365,6 +396,10 @@ public class MainActivity extends ComponentActivity {
 
     private void takePhoto() {
         if (imageCapture == null) return;
+        if (filter != 0) {
+            takeFilteredPhoto(filter);
+            return;
+        }
         ImageCapture.OutputFileOptions options = new ImageCapture.OutputFileOptions.Builder(
                 getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 values("image/jpeg", "DCIM/KameraKu")).build();
@@ -378,6 +413,119 @@ public class MainActivity extends ComponentActivity {
                         toast("Gagal memotret: " + e.getMessage());
                     }
                 });
+    }
+
+    private void setFilter(int index) {
+        filter = index;
+        for (int i = 0; i < filterTabs.length; i++)
+            filterTabs[i].setTextColor(i == index ? YELLOW : Color.WHITE);
+        applyPreviewFilter();
+    }
+
+    private static Paint filterPaint(int index) {
+        ColorMatrix m = new ColorMatrix();
+        switch (index) {
+            case 1: // Cerah
+                m.setSaturation(1.4f);
+                break;
+            case 2: // Hangat
+                m.setScale(1.12f, 1.02f, 0.86f, 1f);
+                break;
+            case 3: // Sejuk
+                m.setScale(0.88f, 1f, 1.14f, 1f);
+                break;
+            case 4: // Mono
+                m.setSaturation(0f);
+                break;
+            case 5: // Noir: hitam putih dengan kontras tinggi
+                m.setSaturation(0f);
+                m.postConcat(new ColorMatrix(new float[]{
+                        1.4f, 0, 0, 0, -50,
+                        0, 1.4f, 0, 0, -50,
+                        0, 0, 1.4f, 0, -50,
+                        0, 0, 0, 1, 0}));
+                break;
+            case 6: // Sepia
+                m.setSaturation(0f);
+                ColorMatrix tone = new ColorMatrix();
+                tone.setScale(1.15f, 1f, 0.78f, 1f);
+                m.postConcat(tone);
+                break;
+        }
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        paint.setColorFilter(new ColorMatrixColorFilter(m));
+        return paint;
+    }
+
+    private void applyPreviewFilter() {
+        if (videoMode || filter == 0) preview.setLayerType(View.LAYER_TYPE_NONE, null);
+        else preview.setLayerType(View.LAYER_TYPE_HARDWARE, filterPaint(filter));
+    }
+
+    private void takeFilteredPhoto(int chosen) {
+        imageCapture.takePicture(worker, new ImageCapture.OnImageCapturedCallback() {
+            @Override
+            public void onCaptureSuccess(ImageProxy image) {
+                try {
+                    int rotation = image.getImageInfo().getRotationDegrees();
+                    ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+                    byte[] jpeg = new byte[buffer.remaining()];
+                    buffer.get(jpeg);
+                    Uri uri = saveFiltered(jpeg, rotation, chosen);
+                    runOnUiThread(() -> {
+                        showLast(uri);
+                        toast("Foto tersimpan");
+                    });
+                } catch (Exception | OutOfMemoryError e) {
+                    runOnUiThread(() -> toast("Gagal menyimpan filter"));
+                } finally {
+                    image.close();
+                }
+            }
+
+            @Override
+            public void onError(ImageCaptureException e) {
+                runOnUiThread(() -> toast("Gagal memotret: " + e.getMessage()));
+            }
+        });
+    }
+
+    private Uri saveFiltered(byte[] jpeg, int rotation, int chosen) throws Exception {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+        // Batasi sekitar 13 MP supaya memori HP cukup
+        o.inSampleSize = 1;
+        while ((long) (o.outWidth / o.inSampleSize) * (o.outHeight / o.inSampleSize) > 13_000_000L)
+            o.inSampleSize *= 2;
+        o.inJustDecodeBounds = false;
+        Bitmap source = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+
+        Matrix turn = new Matrix();
+        turn.postRotate(rotation);
+        boolean sideways = rotation % 180 != 0;
+        Bitmap result = Bitmap.createBitmap(
+                sideways ? source.getHeight() : source.getWidth(),
+                sideways ? source.getWidth() : source.getHeight(),
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(result);
+        canvas.translate(result.getWidth() / 2f, result.getHeight() / 2f);
+        turn.preTranslate(-source.getWidth() / 2f, -source.getHeight() / 2f);
+        canvas.drawBitmap(source, turn, filterPaint(chosen));
+        source.recycle();
+
+        Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values("image/jpeg", "DCIM/KameraKu"));
+        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+            if (!result.compress(Bitmap.CompressFormat.JPEG, 95, out))
+                throw new IllegalStateException("kompres gagal");
+        } catch (Exception e) {
+            getContentResolver().delete(uri, null, null);
+            throw e;
+        } finally {
+            result.recycle();
+        }
+        return uri;
     }
 
     private void record() {
